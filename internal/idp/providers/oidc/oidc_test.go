@@ -106,6 +106,52 @@ func TestProvider_BeginAuth(t *testing.T) {
 	}
 }
 
+func TestProvider_New_UsesSigningAlgsFromDiscovery(t *testing.T) {
+	tests := []struct {
+		name                  string
+		discoveredAlgorithms  []string
+		wantSupportedSignAlgs []string
+	}{
+		{
+			name:                  "non-default algorithm ES512 from discovery",
+			discoveredAlgorithms:  []string{"ES512"},
+			wantSupportedSignAlgs: []string{"ES512"},
+		},
+		{
+			name:                  "multiple algorithms from discovery",
+			discoveredAlgorithms:  []string{"RS256", "ES256", "ES512"},
+			wantSupportedSignAlgs: []string{"RS256", "ES256", "ES512"},
+		},
+		{
+			name:                  "empty discovery algorithms leaves SupportedSignAlgs nil (jose fallback applies at verify time)",
+			discoveredAlgorithms:  nil,
+			wantSupportedSignAlgs: nil,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			defer gock.Off()
+			issuer := "https://issuer.com"
+			gock.New(issuer).
+				Get(oidc.DiscoveryEndpoint).
+				Reply(200).
+				JSON(&oidc.DiscoveryConfiguration{
+					Issuer:                          issuer,
+					AuthorizationEndpoint:           issuer + "/authorize",
+					TokenEndpoint:                   issuer + "/token",
+					UserinfoEndpoint:                issuer + "/userinfo",
+					IDTokenSigningAlgValuesSupported: tt.discoveredAlgorithms,
+				})
+
+			provider, err := New("test", issuer, "clientID", "clientSecret", "redirectURI", nil, DefaultMapper)
+			require.NoError(t, err)
+
+			verifier := (*oidc.Verifier)(provider.IDTokenVerifier())
+			assert.Equal(t, tt.wantSupportedSignAlgs, verifier.SupportedSignAlgs)
+		})
+	}
+}
+
 func TestProvider_Options(t *testing.T) {
 	type fields struct {
 		name         string

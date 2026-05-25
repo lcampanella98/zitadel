@@ -2,6 +2,9 @@ package oidc
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -20,6 +23,16 @@ import (
 	"github.com/zitadel/zitadel/internal/domain"
 	"github.com/zitadel/zitadel/internal/idp"
 )
+
+var testECPrivKey *ecdsa.PrivateKey
+
+func init() {
+	var err error
+	testECPrivKey, err = ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+}
 
 func TestSession_FetchUser(t *testing.T) {
 	type fields struct {
@@ -264,6 +277,61 @@ func TestSession_FetchUser(t *testing.T) {
 			},
 		},
 		{
+			name: "successful token exchange with ES512",
+			fields: fields{
+				name:         "oidc",
+				issuer:       "https://issuer.com",
+				clientID:     "clientID",
+				clientSecret: "clientSecret",
+				redirectURI:  "redirectURI",
+				scopes:       []string{"openid"},
+				userMapper:   DefaultMapper,
+				httpMock: func(issuer string) {
+					gock.New(issuer).
+						Get(oidc.DiscoveryEndpoint).
+						Reply(200).
+						JSON(&oidc.DiscoveryConfiguration{
+							Issuer:                          issuer,
+							AuthorizationEndpoint:           issuer + "/authorize",
+							TokenEndpoint:                   issuer + "/token",
+							JwksURI:                         issuer + "/keys",
+							UserinfoEndpoint:                issuer + "/userinfo",
+							IDTokenSigningAlgValuesSupported: []string{string(jose.ES512)},
+						})
+					gock.New(issuer).
+						Post("/token").
+						BodyString("client_id=clientID&client_secret=clientSecret&code=code&grant_type=authorization_code&redirect_uri=redirectURI").
+						Reply(200).
+						JSON(tokenResponseES512(t, issuer))
+					gock.New(issuer).
+						Get("/keys").
+						Reply(200).
+						JSON(keysES512())
+					gock.New(issuer).
+						Get("/userinfo").
+						Reply(200).
+						JSON(userinfo())
+				},
+				authURL: "https://issuer.com/authorize?client_id=clientID&redirect_uri=redirectURI&response_type=code&scope=openid&state=testState",
+				code:    "code",
+			},
+			want: want{
+				id:                "sub",
+				firstName:         "firstname",
+				lastName:          "lastname",
+				displayName:       "firstname lastname",
+				nickName:          "nickname",
+				preferredUsername: "username",
+				email:             "email",
+				isEmailVerified:   true,
+				phone:             "phone",
+				isPhoneVerified:   true,
+				preferredLanguage: language.English,
+				avatarURL:         "picture",
+				profile:           "profile",
+			},
+		},
+		{
 			name: "successful fetch with token exchange",
 			fields: fields{
 				name:         "oidc",
@@ -450,6 +518,52 @@ HfIQgWUAW9dsjVVOXMP1jhq8U9hmH/PFWA11V/iCdk1NTxZEw87VAOeWuajpdDHG
 		ExpiresIn:    3600,
 		IDToken:      idToken,
 		State:        "testState",
+	}
+}
+
+func tokenResponseES512(t *testing.T, issuer string) *oidc.AccessTokenResponse {
+	claims := oidc.NewIDTokenClaims(
+		issuer,
+		"sub",
+		[]string{"clientID"},
+		time.Now().Add(1*time.Hour),
+		time.Now().Add(-1*time.Minute),
+		"",
+		"",
+		nil,
+		"clientID",
+		0,
+	)
+	signer, err := jose.NewSigner(jose.SigningKey{Key: testECPrivKey, Algorithm: jose.ES512}, &jose.SignerOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jws, err := signer.Sign(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idToken, err := jws.CompactSerialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &oidc.AccessTokenResponse{
+		AccessToken: "accessToken",
+		TokenType:   oidc.BearerToken,
+		IDToken:     idToken,
+	}
+}
+
+func keysES512() *jose.JSONWebKeySet {
+	return &jose.JSONWebKeySet{
+		Keys: []jose.JSONWebKey{{
+			Key:       &testECPrivKey.PublicKey,
+			Algorithm: string(jose.ES512),
+			Use:       oidc.KeyUseSignature,
+		}},
 	}
 }
 
