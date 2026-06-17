@@ -24,3 +24,8 @@ FirstInstance:
         Name: Automatically Initialized instance admin Client
       Pat.ExpirationDate: 2099-01-01T00:00:00Z
 DefaultInstance.Features.LoginV2.BaseURI: http://localhost:3000/ui/v2/login
+# LOCAL TESTING ONLY — allow localhost action v2 targets (overrides the default
+# Executions denylist of localhost/127.0.0.0/8). Revert before committing.
+Executions:
+  DenyList:
+    - example.invalid
